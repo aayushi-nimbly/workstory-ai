@@ -41,6 +41,7 @@ class AskResponse(BaseModel):
     retrieved_chunk_ids: list[str]
     took_ms: float
     warning: str | None
+    mode: str
 
 
 def _snippet(content: str, length: int = 280) -> str:
@@ -92,4 +93,5 @@ def ask_question(
         retrieved_chunk_ids=[h.chunk.id for h in result.retrieved],
         took_ms=result.took_ms,
         warning=result.search_warning,
+        mode=result.mode,
     )

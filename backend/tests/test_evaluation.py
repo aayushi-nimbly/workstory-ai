@@ -118,3 +118,35 @@ def test_render_report_has_tables(indexed, fake_llm):
     text = render_report(questions, reports, None, "eval-questions.json")
     assert "| keyword |" in text and "| hybrid |" in text
     assert "Misses in hybrid search" in text
+
+
+def test_must_not_cite_allows_answers_citing_other_projects(indexed):
+    from app.evaluation import Question
+
+    question = Question(
+        id="p1",
+        question="What is my most complex project other than the tracking migration?",
+        kind="positive",
+        expected_projects=["proj-webhook-delivery", "proj-tracking-postgres-migration"],
+        must_not_cite=["proj-tracking-postgres-migration"],
+    )
+    from app.services.portfolio import build_portfolio
+
+    hits, _ = build_portfolio(indexed, "most complex project")  # same order as the assistant
+    excluded_label = next(
+        f"P{i}"
+        for i, h in enumerate(build_portfolio(indexed, question.question)[0], 1)
+        if h.chunk.project_id == "proj-webhook-delivery"
+    )
+    ok = FakeLLM(
+        reply=json.dumps(
+            {
+                "answer": f"x [{excluded_label}]",
+                "support": "direct",
+                "cited": [excluded_label],
+                "limitations": None,
+            }
+        )
+    )
+    assert evaluate_answers(indexed, ok, [question])[0].passed
+    assert hits  # sanity: portfolio has projects

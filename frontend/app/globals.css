@@ -317,3 +317,5 @@ a.card, a.cat-card { color: inherit; text-decoration: none; }
 
 .complexity-reason { margin: 10px 0 0; max-width: 820px; font-size: 13px; color: var(--text-muted); }
 .complexity-reason span { color: var(--text-faint); }
+.answer-meta { display: inline-flex; align-items: center; gap: 10px; }
+.mode-tag { font-size: 11px; color: var(--accent); }

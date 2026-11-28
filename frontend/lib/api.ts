@@ -191,6 +191,7 @@ export interface AskResponse {
   retrieved_chunk_ids: string[];
   took_ms: number;
   warning: string | null;
+  mode: "evidence" | "portfolio";
 }
 
 export type AskResult = { ok: true; data: AskResponse } | { ok: false; error: string };

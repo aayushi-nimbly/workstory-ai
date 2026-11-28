@@ -69,7 +69,14 @@ function AnswerCard({ answer }: { answer: AskResponse }) {
     <div className="answer-card">
       <div className="answer-head">
         <span className={`support support-${answer.support}`}>{SUPPORT_LABEL[answer.support]}</span>
-        <span className="mono answer-time">{(answer.took_ms / 1000).toFixed(1)}s</span>
+        <span className="answer-meta">
+          {answer.mode === "portfolio" ? (
+            <span className="mode-tag" title="Answered by comparing all your projects">
+              Compared all projects
+            </span>
+          ) : null}
+          <span className="mono answer-time">{(answer.took_ms / 1000).toFixed(1)}s</span>
+        </span>
       </div>
       <AnswerText text={answer.answer} onCite={(n) => setHighlighted(n === highlighted ? null : n)} />
       {answer.limitations ? <p className="answer-note">⚠ {answer.limitations}</p> : null}

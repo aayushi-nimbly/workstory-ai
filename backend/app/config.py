@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     embed_document_prefix: str = "search_document: "
     embed_query_prefix: str = "search_query: "
     llm_timeout_seconds: float = 120.0
+    # Context window for chat requests; the portfolio listing needs more than Ollama's default.
+    llm_context_tokens: int = 8192
 
 
 @lru_cache

@@ -25,11 +25,13 @@ class OllamaProvider:
         document_prefix: str = "",
         query_prefix: str = "",
         timeout: float = 120.0,
+        context_tokens: int | None = None,
         transport: httpx.BaseTransport | None = None,
     ):
         self.chat_model = chat_model
         self.embed_model = embed_model
         self.embed_dimensions = embed_dimensions
+        self.context_tokens = context_tokens
         self._prefix = {"document": document_prefix, "query": query_prefix}
         self._client = httpx.Client(base_url=base_url, timeout=timeout, transport=transport)
 
@@ -73,6 +75,8 @@ class OllamaProvider:
             "stream": False,
             "options": {"temperature": temperature},
         }
+        if self.context_tokens:
+            payload["options"]["num_ctx"] = self.context_tokens
         if json_schema is not None:
             payload["format"] = json_schema  # Ollama structured outputs
 

@@ -4,7 +4,9 @@ Question file format (JSON list):
     [{"id": "q1", "question": "...", "kind": "positive",
       "expected_projects": ["proj-a", "proj-b"], "notes": "optional"},
      {"id": "q2", "question": "Have I used Kubernetes?", "kind": "negative",
-      "expected_projects": []}]
+      "expected_projects": []},
+     {"id": "q3", "question": "My most complex project other than X?", "kind": "positive",
+      "expected_projects": ["proj-b"], "must_not_cite": ["proj-x"]}]
 
 Relevance is judged at project level: a retrieved chunk is relevant when it
 belongs to one of the expected projects.
@@ -48,6 +50,7 @@ class Question:
     kind: str  # "positive" | "negative"
     expected_projects: list[str]
     notes: str = ""
+    must_not_cite: list[str] = field(default_factory=list)  # e.g. the project in "other than X"
 
 
 @dataclass
@@ -135,6 +138,8 @@ def evaluate_answers(
             passed = answer.support == Support.none
         else:
             passed = answer.support != Support.none and bool(set(cited) & set(q.expected_projects))
+        if set(cited) & set(q.must_not_cite):
+            passed = False
         results.append(
             AnswerResult(
                 question_id=q.id,
