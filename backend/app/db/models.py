@@ -250,3 +250,102 @@ class Chunk(Base):
     search: Mapped[str] = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', title || ' ' || content)", persisted=True)
     )
+
+
+# ---------- Interview prep ----------
+
+
+class PrepKind(StrEnum):
+    role = "role"  # e.g. "Backend Python Developer, 3-4 years"
+    jd = "jd"  # a pasted job description
+    project = "project"  # deep-dive questions about one of the engineer's projects
+
+
+class PrepStatus(StrEnum):
+    draft = "draft"  # created, questions not generated yet
+    generating = "generating"
+    ready = "ready"
+    failed = "failed"
+
+
+class Coverage(StrEnum):
+    strong = "strong"  # hands-on evidence in the engineer's projects
+    partial = "partial"  # related or indirect evidence
+    none = "none"  # no evidence
+
+
+class AnswerLabel(StrEnum):
+    experience_backed = "experience_backed"
+    partially_backed = "partially_backed"
+    knowledge_based = "knowledge_based"
+
+
+class PrepSession(TimestampMixin, Base):
+    __tablename__ = "prep_sessions"
+    __table_args__ = (
+        _check_in("kind", PrepKind, "kind_valid"),
+        _check_in("status", PrepStatus, "status_valid"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(Text)
+    # Role/level/focus areas, JD text or project id, depending on kind.
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
+    # Topics or extracted JD requirements, each with the engineer's coverage.
+    requirements: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default="[]")
+    status: Mapped[str] = mapped_column(String(20), server_default=PrepStatus.draft.value)
+    error: Mapped[str | None] = mapped_column(Text)
+
+    questions: Mapped[list["PrepQuestion"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="PrepQuestion.position",
+    )
+
+
+class PrepQuestion(Base):
+    __tablename__ = "prep_questions"
+    __table_args__ = (_check_in("coverage", Coverage, "coverage_valid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("prep_sessions.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer)
+    topic: Mapped[str] = mapped_column(Text)
+    question: Mapped[str] = mapped_column(Text)
+    follow_ups: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    related_project_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
+    coverage: Mapped[str] = mapped_column(String(20), server_default=Coverage.none.value)
+    inserted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    session: Mapped[PrepSession] = relationship(back_populates="questions")
+    answer: Mapped["PrepAnswer | None"] = relationship(
+        back_populates="question", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class PrepAnswer(Base):
+    """Generated the first time "View Answer" is clicked, then reused."""
+
+    __tablename__ = "prep_answers"
+    __table_args__ = (_check_in("label", AnswerLabel, "label_valid"),)
+
+    question_id: Mapped[int] = mapped_column(
+        ForeignKey("prep_questions.id", ondelete="CASCADE"), primary_key=True
+    )
+    label: Mapped[str] = mapped_column(String(30))
+    answer: Mapped[str] = mapped_column(Text)
+    explanation: Mapped[str | None] = mapped_column(Text)
+    # [{"number": 1, "chunk_id": ..., "project_id": ..., "title": ...}]
+    citations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default="[]")
+    concepts_to_study: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    model: Mapped[str | None] = mapped_column(Text)
+    inserted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    question: Mapped[PrepQuestion] = relationship(back_populates="answer")

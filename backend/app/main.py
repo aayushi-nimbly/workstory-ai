@@ -8,7 +8,7 @@ import logging
 
 from fastapi import FastAPI
 
-from app.api import assistant, experience, health, imports, search
+from app.api import assistant, experience, health, imports, prep, search
 from app.config import get_settings
 
 
@@ -28,6 +28,7 @@ def create_app() -> FastAPI:
     app.include_router(experience.router)
     app.include_router(search.router)
     app.include_router(assistant.router)
+    app.include_router(prep.router)
     return app
 
 
