@@ -150,3 +150,18 @@ def test_must_not_cite_allows_answers_citing_other_projects(indexed):
     )
     assert evaluate_answers(indexed, ok, [question])[0].passed
     assert hits  # sanity: portfolio has projects
+
+
+def test_report_groups_portfolio_answers_separately():
+    from app.evaluation import AnswerResult, Question
+
+    questions = [
+        Question("a", "Have I used Kafka?", "negative", []),
+        Question("b", "Have I built a job queue?", "positive", ["proj-x"]),
+        Question("c", "What is my most complex project?", "positive", ["proj-x"]),
+    ]
+    answers = [AnswerResult(q.id, True, "none", [], 1.0, "") for q in questions]
+    text = render_report(questions, [], answers, "q.json")
+    assert "| positive | 1/1 |" in text
+    assert "| portfolio | 1/1 |" in text
+    assert "| negative | 1/1 |" in text

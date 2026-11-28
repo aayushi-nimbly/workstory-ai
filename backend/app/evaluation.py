@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 
 from app.llm import LLMProvider
 from app.services.assistant import Support, ask
+from app.services.portfolio import is_portfolio_question
 from app.services.retrieval import SearchMode, search
 
 DEPTH = 20  # how deep to look for the first relevant chunk (for MRR)
@@ -117,7 +118,8 @@ def evaluate_retrieval(
 ) -> ModeReport:
     report = ModeReport(mode=mode, k=k)
     for q in questions:
-        if q.kind != "positive":
+        # Portfolio questions bypass search in the assistant, so search scores don't apply.
+        if q.kind != "positive" or is_portfolio_question(q.question):
             continue
         result = search(session, llm, q.question, mode=mode, limit=DEPTH)
         report.latencies_ms.append(result.took_ms)
@@ -161,14 +163,16 @@ def render_report(
 ) -> str:
     k = reports[0].k if reports else 5
     positives = [q for q in questions if q.kind == "positive"]
+    portfolio = [q for q in positives if is_portfolio_question(q.question)]
+    positives = [q for q in positives if q not in portfolio]
     lines = [
         "# Retrieval evaluation",
         "",
-        f"- Question set: `{source}` ({len(positives)} positive, "
-        f"{len(questions) - len(positives)} negative)",
+        f"- Question set: `{source}` ({len(positives)} search, {len(portfolio)} portfolio, "
+        f"{len(questions) - len(positives) - len(portfolio)} negative)",
         f"- Run at: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         "",
-        "## Retrieval (positive questions)",
+        "## Retrieval (search questions; portfolio questions are judged on answers only)",
         "",
         f"| Mode | Hit@{k} | Recall@{k} | MRR | Median latency |",
         "|---|---|---|---|---|",
@@ -205,13 +209,17 @@ def render_report(
             )
 
     if answers is not None:
+        kind_of = {
+            q.id: (
+                "portfolio"
+                if q.kind == "positive" and is_portfolio_question(q.question)
+                else q.kind
+            )
+            for q in questions
+        }
         by_kind = {
-            kind: [
-                a
-                for a in answers
-                if next(q for q in questions if q.id == a.question_id).kind == kind
-            ]
-            for kind in ("positive", "negative")
+            kind: [a for a in answers if kind_of[a.question_id] == kind]
+            for kind in ("positive", "portfolio", "negative")
         }
         lines += [
             "",
