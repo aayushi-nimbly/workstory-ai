@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.db import models as db
 from app.db.session import get_db
+from app.llm import LLMProvider, LLMUnavailableError, get_llm
 from app.services import prep as service
+from app.services.prep_topics import analyse_session
 
 router = APIRouter(prefix="/prep", tags=["interview prep"])
 
@@ -130,3 +132,24 @@ def delete_prep_session(session_id: int, session: SessionDep) -> Response:
     if not service.delete_session(session, session_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Prep session not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/sessions/{session_id}/analyse", response_model=PrepSessionOut)
+def analyse_prep_session(
+    session_id: int,
+    session: SessionDep,
+    llm: Annotated[LLMProvider, Depends(get_llm)],
+) -> PrepSessionOut:
+    """Work out the topics for the session and your coverage of each."""
+    prep = service.get_session(session, session_id)
+    if prep is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Prep session not found")
+    try:
+        analyse_session(session, llm, prep)
+    except LLMUnavailableError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, f"The local model is unavailable ({exc})"
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return _session_out(service.get_session(session, session_id))
