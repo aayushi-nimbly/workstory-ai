@@ -80,7 +80,7 @@ def test_portfolio_answer_cites_projects(indexed):
 
 def test_portfolio_unknown_labels_dropped(indexed):
     llm = FakeLLM(reply=reply("Real [P1]. Fake [P99]. Wrong kind [E1].", ["P1", "P99", "E1"]))
-    result = ask(indexed, llm, "List all my projects")
+    result = ask(indexed, llm, "What is my best project?")
     assert result.answer == "Real [1]. Fake. Wrong kind."
     assert len(result.citations) == 1
 
@@ -170,3 +170,51 @@ def test_topic_filter_by_category_and_skill(indexed):
 def test_no_topic_keeps_everything(indexed):
     hits, _ = build_portfolio(indexed, "List all my projects")
     assert len(hits) == 6
+
+
+def test_copied_example_text_is_retried_then_rejected(indexed):
+    leaked = reply("Project Alpha [P1] migrated billing data.", ["P1"])
+    good = reply("Reliable webhook delivery with retries [P1].", ["P1"])
+    replies = iter([leaked, good])
+    llm = FakeLLM(reply=lambda messages: next(replies))
+    result = ask(indexed, llm, "What is my most complex project?")
+    assert result.answer == "Reliable webhook delivery with retries [1]."
+
+    always_leaks = FakeLLM(reply=reply("<sentences naming each project> [P1]", ["P1"]))
+    result = ask(indexed, always_leaks, "What is my most complex project?")
+    assert result.answer == INSUFFICIENT
+
+
+def test_list_questions_are_answered_without_the_model(indexed):
+    llm = FakeLLM(reply="should not be called")
+    result = ask(indexed, llm, "Which projects used Postgres?")
+
+    assert llm.chat_calls == []
+    assert result.mode == "portfolio"
+    assert result.support == Support.direct
+    assert {c.hit.chunk.project_id for c in result.citations} == {
+        "proj-tracking-postgres-migration",
+        "proj-webhook-delivery",
+        "proj-shipment-search-performance",
+    }
+    lines = result.answer.splitlines()
+    assert lines[0].startswith("Your projects tagged PostgreSQL (3):")
+    assert len(lines) == 4 and all(line.startswith("- ") for line in lines[1:])
+    assert "[1]:" in lines[1]
+
+
+def test_complex_list_uses_complexity_reasons(indexed, db_session):
+    from app.db.models import Project
+
+    db_session.get(Project, "proj-webhook-delivery").complexity_reason = "Failure handling."
+    db_session.flush()
+    result = ask(indexed, FakeLLM(), "What all complex projects have I worked on?")
+    assert "most complex projects" in result.answer.splitlines()[0]
+    assert "Reliable webhook delivery with retries [" in result.answer
+    assert ": Failure handling." in result.answer
+
+
+def test_superlative_questions_still_use_the_model(indexed):
+    llm = FakeLLM(reply=reply("Reliable webhook delivery with retries [P1]: hard.", ["P1"]))
+    ask(indexed, llm, "Which is my most complex project?")
+    assert len(llm.chat_calls) == 1

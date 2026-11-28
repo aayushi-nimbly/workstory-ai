@@ -7,6 +7,7 @@ project at once ("What is my most complex project?", "List all my AI work",
 """
 
 import re
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -99,9 +100,21 @@ def _matches(project_name: str, words: set[str]) -> bool:
     return bool(words) and words <= name
 
 
-def select_projects(projects: list[db.Project], question: str) -> tuple[list[db.Project], str]:
+@dataclass
+class Selection:
+    projects: list[db.Project]
+    note: str = ""
+    topic_labels: list[str] = field(default_factory=list)
+    by_complexity: bool = False
+    excluded: list[str] = field(default_factory=list)
+
+
+def select_projects(projects: list[db.Project], question: str) -> Selection:
     """Narrow the list with simple logic so the model only has to explain, not filter."""
     notes = []
+    removed: list[str] = []
+    labels: list[str] = []
+    by_complexity = False
     excluded = excluded_terms(question)
     if excluded:
         kept = [p for p in projects if not any(_matches(p.name, words) for words in excluded)]
@@ -114,6 +127,7 @@ def select_projects(projects: list[db.Project], question: str) -> tuple[list[db.
         notes.append(f"Showing projects tagged with: {', '.join(labels)}.")
         projects = topical
     if _COMPLEXITY_WORDS.search(question):
+        by_complexity = True
         high = [p for p in projects if p.complexity == "high"]
         if len(high) < MIN_COMPLEX_PROJECTS:
             high += [p for p in projects if p.complexity == "medium"]
@@ -122,23 +136,46 @@ def select_projects(projects: list[db.Project], question: str) -> tuple[list[db.
             "(rated by the difficulty of the problem solved)."
         )
         projects = high
-    return projects, " ".join(notes)
+    return Selection(projects, " ".join(notes), labels if topical else [], by_complexity, removed)
+
+
+_LIST_QUESTION = re.compile(r"\b(all|list|which|every|what\s+are)\b", re.IGNORECASE)
 
 
 def is_portfolio_question(question: str) -> bool:
     return bool(_PORTFOLIO_RE.search(question))
 
 
+_SUPERLATIVE = re.compile(
+    r"\b(most|least|biggest|largest|hardest|toughest|strongest|best|main|key|major|top\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def is_list_question(question: str) -> bool:
+    """Asks for a set of projects ("which", "all", "list"), not a judgement ("most ...")."""
+    return bool(_LIST_QUESTION.search(question)) and not _SUPERLATIVE.search(question)
+
+
 def _month(value) -> str:
     return value.strftime("%b %Y") if value else "?"
 
 
-def build_portfolio(session: Session, question: str = "") -> tuple[list[SearchHit], str]:
-    """One labelled line per project ([P1], [P2], ...), most complex first.
+@dataclass
+class PortfolioContext:
+    hits: list[SearchHit]  # overview chunk per project, so citations link to projects
+    listing: str  # text given to the model
+    selection: Selection
+    why: dict[str, str]  # project id -> short reason it is listed
 
-    Returns the projects' overview chunks (so citations link to projects like any
-    other evidence) and the text given to the model.
-    """
+
+def build_portfolio(session: Session, question: str = "") -> tuple[list[SearchHit], str]:
+    context = portfolio_context(session, question)
+    return context.hits, context.listing
+
+
+def portfolio_context(session: Session, question: str = "") -> PortfolioContext:
+    """One labelled line per project ([P1], [P2], ...), most complex first."""
     projects = list(
         session.scalars(
             select(db.Project).options(
@@ -148,7 +185,9 @@ def build_portfolio(session: Session, question: str = "") -> tuple[list[SearchHi
         )
     )
     projects.sort(key=lambda p: (COMPLEXITY_RANK.get(p.complexity, 9), p.name))
-    projects, note = select_projects(projects, question)
+    selection = select_projects(projects, question)
+    projects, note = selection.projects, selection.note
+    why: dict[str, str] = {}
     stats = project_stats(session, projects)
     overviews = {
         c.project_id: c
@@ -182,6 +221,11 @@ def build_portfolio(session: Session, question: str = "") -> tuple[list[SearchHi
             for link in skills
         )
         confidence = "" if project.confidence == "high" else f" | {project.confidence} confidence"
+        why[project.id] = (
+            project.complexity_reason
+            if selection.by_complexity and project.complexity_reason
+            else _short(project.summary)
+        )
         lines.append(
             f"[P{len(hits)}] {project.name} ({work}{confidence})\n"
             f"  complexity {project.complexity}{reason}\n"
@@ -189,4 +233,25 @@ def build_portfolio(session: Session, question: str = "") -> tuple[list[SearchHi
             f"  summary: {_short(project.summary)}"
         )
     header = f"{note}\n\n" if note else ""
-    return hits, header + "\n".join(lines)
+    return PortfolioContext(hits, header + "\n".join(lines), selection, why)
+
+
+def list_answer(context: PortfolioContext) -> str:
+    """A complete, formatted list for "which / all / list" questions — no model needed."""
+    sel = context.selection
+    n = len(context.hits)
+    if sel.topic_labels and sel.by_complexity:
+        intro = f"Your most complex projects tagged {', '.join(sel.topic_labels)} ({n}):"
+    elif sel.topic_labels:
+        intro = f"Your projects tagged {', '.join(sel.topic_labels)} ({n}):"
+    elif sel.by_complexity:
+        intro = f"Your {n} most complex projects, rated by the difficulty of the problem solved:"
+    else:
+        intro = f"All {n} of your projects, most complex first:"
+    if sel.excluded:
+        intro += f" (excluding {', '.join(sel.excluded)})"
+    lines = [
+        f"- {hit.project_name} [{i}]: {context.why[hit.chunk.project_id]}"
+        for i, hit in enumerate(context.hits, start=1)
+    ]
+    return intro + "\n" + "\n".join(lines)

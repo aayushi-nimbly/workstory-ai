@@ -18,7 +18,12 @@ from enum import StrEnum
 from sqlalchemy.orm import Session
 
 from app.llm import ChatMessage, LLMProvider
-from app.services.portfolio import build_portfolio, is_portfolio_question
+from app.services.portfolio import (
+    is_list_question,
+    is_portfolio_question,
+    list_answer,
+    portfolio_context,
+)
 from app.services.retrieval import SearchFilters, SearchHit, SearchMode, search
 
 logger = logging.getLogger(__name__)
@@ -87,19 +92,24 @@ all, or which projects. Do not stop at the first match.
 from complexity and the reason, never from the number of PRs.
 3. Respect exclusions: if the question says "other than", "except" or "apart from" a project, \
 never pick, list or cite that project.
-4. Always write each project's name, followed by its label, e.g. "Project Alpha [P3]". \
-Never refer to a project by its label alone.
-5. For list questions include every matching project (at most 10; say if there are more). \
-For "most/biggest" questions name the top 1-3 and explain why using the reasons.
+4. Always write each project's exact name from the list, followed by its label, \
+e.g. "<name> [P3]". Never refer to a project by its label alone.
+5. Answer shapes (fill the <...> parts from the list):
+   - "most / biggest / hardest" questions: "Your most complex project is <name> [P#]: \
+<its complexity reason in your own words>." Then up to two runners-up, one sentence each.
+   - list / "which" / "all" questions: one line per matching project, \
+"- <name> [P#]: <one short phrase on why it matches>". Include every matching project.
 6. Mention low confidence where relevant. Never add facts that are not in the list.
 7. If nothing in the list matches, set support to "none" and say so.
 
 support: "direct" = the list answers the question; "partial" = only loosely; "none" = no match.
 
-Example format (projects here are fictional; never reuse them):
-{"answer": "Your most complex project is Project Alpha [P2]: you migrated live billing data \\
-with zero downtime. Project Beta [P5] is next, for its retry and failure handling.", \\
-"support": "direct", "cited": ["P2", "P5"], "limitations": null}"""
+Reply format (placeholders in <angle brackets>, replace them with real content from the list):
+{"answer": "<sentences naming each real project exactly as listed, each followed by its \\
+label>", "support": "direct", "cited": ["<label>", "<label>"], "limitations": null}"""
+
+# Placeholder or example wording that must never reach a user.
+_TEMPLATE_LEAK = re.compile(r"<[^>]*>|\bProject (Alpha|Beta|Gamma)\b", re.IGNORECASE)
 
 _LABEL = re.compile(r"\[([EP]\d+)\]")
 _NEGATIVE_ANSWER = re.compile(r"^\s*no\b", re.IGNORECASE)
@@ -148,9 +158,14 @@ def _ask_model(llm: LLMProvider, system_prompt: str, user_content: str) -> dict 
     for attempt in (1, 2):
         reply = llm.chat(messages, json_schema=ANSWER_SCHEMA)
         try:
-            return _parse(reply)
+            data = _parse(reply)
         except (ValueError, json.JSONDecodeError):
             logger.warning("Unparseable model reply (attempt %s): %.200s", attempt, reply)
+            continue
+        if _TEMPLATE_LEAK.search(data["answer"]):
+            logger.warning("Model copied prompt placeholder text (attempt %s)", attempt)
+            continue
+        return data
     return None
 
 
@@ -215,31 +230,38 @@ def ask(
         (filters.project_ids, filters.categories, filters.skills, filters.chunk_types)
     )
     if not filtered and is_portfolio_question(question):
-        projects, listing = build_portfolio(session, question)
+        context = portfolio_context(session, question)
+        projects = context.hits
         if projects:
+
+            def portfolio_answer(text, support, citations, limits) -> Answer:
+                return Answer(
+                    question=question,
+                    answer=text,
+                    support=support,
+                    limitations=limits,
+                    citations=citations,
+                    retrieved=projects,
+                    took_ms=elapsed(),
+                    mode="portfolio",
+                )
+
+            if is_list_question(question):
+                # The code already selected the exact set; listing it needs no model.
+                citations = [Citation(number=i, hit=h) for i, h in enumerate(projects, start=1)]
+                return portfolio_answer(list_answer(context), Support.direct, citations, None)
+
             data = _ask_model(
-                llm, PORTFOLIO_PROMPT, f"Projects:\n\n{listing}\n\nQuestion: {question}"
+                llm, PORTFOLIO_PROMPT, f"Projects:\n\n{context.listing}\n\nQuestion: {question}"
             )
-            text, support, citations, limits = (
-                _ground(data, projects, prefix="P")
-                if data
-                else (
+            if data is None:
+                return portfolio_answer(
                     INSUFFICIENT,
                     Support.none,
                     [],
                     "The model did not return a valid answer. Try again.",
                 )
-            )
-            return Answer(
-                question=question,
-                answer=text,
-                support=support,
-                limitations=limits,
-                citations=citations,
-                retrieved=projects,
-                took_ms=elapsed(),
-                mode="portfolio",
-            )
+            return portfolio_answer(*_ground(data, projects, prefix="P"))
 
     result = search(session, llm, question, mode=SearchMode.hybrid, filters=filters, limit=top_k)
     hits = result.hits
