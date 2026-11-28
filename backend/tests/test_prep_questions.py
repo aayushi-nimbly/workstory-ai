@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -34,13 +35,31 @@ def questions_json(n=2, about=True, text="How did you design {}?"):
     )
 
 
+def per_topic_questions(messages):
+    """Distinct questions per topic/angle (no shared words), like a real model would write."""
+    match = re.search(r"^(?:Topic|Angle): (.+)$", messages[1].content, re.MULTILINE)
+    topic = re.sub(r"[^a-z]", "", (match.group(1) if match else "general").lower())
+    return json.dumps(
+        {
+            "questions": [
+                {
+                    "question": f"{topic}x{i} {topic}y{i} {topic}z{i}?",
+                    "follow_ups": ["What failed?", "What would you change?", "Extra?"],
+                    "about_candidate_work": i == 0,
+                }
+                for i in range(2)
+            ]
+        }
+    )
+
+
 def scripted(topics_reply, questions_reply):
     """Fake model: first call returns topics, later calls return questions."""
 
     def reply(messages):
         if "senior technical interviewer. List" in messages[0].content:
             return topics_reply
-        return questions_reply
+        return questions_reply(messages) if callable(questions_reply) else questions_reply
 
     return FakeLLM(reply=reply)
 
@@ -51,7 +70,7 @@ TOPICS = json.dumps(
 
 
 def test_generates_questions_per_topic(indexed):
-    llm = scripted(TOPICS, questions_json())
+    llm = scripted(TOPICS, per_topic_questions)
     prep = create_session(indexed, PrepInputs(db.PrepKind.role, role="Backend Engineer"))
 
     count = generate_questions(indexed, llm, prep)
@@ -66,7 +85,7 @@ def test_generates_questions_per_topic(indexed):
 
 
 def test_related_work_only_for_covered_topics(indexed):
-    llm = scripted(TOPICS, questions_json())
+    llm = scripted(TOPICS, per_topic_questions)
     prep = create_session(indexed, PrepInputs(db.PrepKind.role, role="Backend Engineer"))
     generate_questions(indexed, llm, prep)
 
@@ -81,7 +100,7 @@ def test_related_work_only_for_covered_topics(indexed):
 
 
 def test_project_deep_dive_uses_project_details(indexed):
-    llm = FakeLLM(reply=questions_json())
+    llm = FakeLLM(reply=per_topic_questions)
     prep = create_session(
         indexed, PrepInputs(db.PrepKind.project, project_id="proj-webhook-delivery")
     )
@@ -90,12 +109,13 @@ def test_project_deep_dive_uses_project_details(indexed):
     assert count == 16  # 8 angles x 2 questions
     first_prompt = llm.chat_calls[0]["messages"][1].content
     assert first_prompt.startswith("Angle: Architecture")
-    assert "Decision: Use a PostgreSQL table with SKIP LOCKED" in first_prompt
+    decisions_prompt = llm.chat_calls[1]["messages"][1].content
+    assert "Decision: Use a PostgreSQL table with SKIP LOCKED" in decisions_prompt
     assert all(q.related_project_ids in ([], ["proj-webhook-delivery"]) for q in prep.questions)
 
 
 def test_regenerating_replaces_questions(indexed):
-    llm = scripted(TOPICS, questions_json())
+    llm = scripted(TOPICS, per_topic_questions)
     prep = create_session(indexed, PrepInputs(db.PrepKind.role, role="Backend Engineer"))
     generate_questions(indexed, llm, prep)
     generate_questions(indexed, llm, prep)
@@ -127,7 +147,7 @@ def test_model_down_marks_session_failed(indexed):
 
 
 def test_generate_api_runs_in_background(make_api_client, indexed):
-    client = make_api_client(scripted(TOPICS, questions_json()))
+    client = make_api_client(scripted(TOPICS, per_topic_questions))
     created = client.post(
         "/prep/sessions", json={"kind": "role", "role": "Backend Engineer"}
     ).json()
@@ -158,6 +178,48 @@ def test_failed_generation_can_be_retried(make_api_client, indexed):
     bad.post(f"/prep/sessions/{created['id']}/generate")
     assert bad.get(f"/prep/sessions/{created['id']}").json()["status"] == "failed"
 
-    good = make_api_client(scripted(TOPICS, questions_json()))
+    good = make_api_client(scripted(TOPICS, per_topic_questions))
     assert good.post(f"/prep/sessions/{created['id']}/generate").status_code == 202
     assert good.get(f"/prep/sessions/{created['id']}").json()["status"] == "ready"
+
+
+def test_too_similar_detects_rephrased_duplicates():
+    from app.services.prep_questions import too_similar
+
+    asked = ["Can you walk me through the decision to keep the push-ID format instead of UUIDs?"]
+    assert too_similar(
+        "Walk me through your decision to keep the push-ID format, not UUIDs?", asked
+    )
+    assert not too_similar("How did you diagnose settings disappearing in MongoDB?", asked)
+
+
+def test_deep_dive_passes_already_asked_and_angle_details(indexed):
+    llm = FakeLLM(reply=per_topic_questions)
+    prep = create_session(
+        indexed, PrepInputs(db.PrepKind.project, project_id="proj-webhook-delivery")
+    )
+    generate_questions(indexed, llm, prep)
+
+    first_prompt = llm.chat_calls[0]["messages"][1].content
+    second_prompt = llm.chat_calls[1]["messages"][1].content
+    assert second_prompt.startswith("Angle: Key decisions and trade-offs")
+    assert "Already asked" in second_prompt and "architecturex0" in second_prompt
+    assert "Decision: Use a PostgreSQL table with SKIP LOCKED" in second_prompt
+    assert "Decision:" not in first_prompt  # the architecture angle gets implementation details
+
+
+def test_duplicate_questions_are_dropped(indexed):
+    same = questions_json(text="How did you design the outbox table and worker {}?")
+    llm = FakeLLM(reply=same)
+    prep = create_session(
+        indexed, PrepInputs(db.PrepKind.project, project_id="proj-webhook-delivery")
+    )
+    count = generate_questions(indexed, llm, prep)
+    # Only one survives: the pair differ by a number, and every later angle repeats it.
+    assert count == 1
+
+
+def test_number_formatting():
+    from app.services.prep_questions import _num
+
+    assert (_num(1230.0), _num(0.3), _num(None), _num(5)) == ("1230", "0.3", "n/a", "5")

@@ -35,10 +35,14 @@ interviewer would ask next.
 Rules:
 - Questions must be specific and technical, the way a real interviewer asks them. No yes/no \
 questions, no "tell me about yourself".
-- When "Candidate's related work" is given, make the FIRST question about that work by name \
-(e.g. how they designed it, a decision they made, what could fail), and the second one \
-conceptual. Only mention projects listed there; never invent the candidate's work.
-- When no related work is given, both questions are conceptual for the topic.
+- Both questions must test the topic itself. A question about a project must be about how the \
+topic shows up in that project, not about some other part of it.
+- When "Candidate's related work" is given and it genuinely involves the topic, make the FIRST \
+question about that work by name, and the second one conceptual. If the work does not really \
+involve the topic, make both questions conceptual.
+- Only refer to details that are written in the related work. Never assume features, failures \
+or scenarios that are not described there.
+- Never repeat or rephrase a question from "Already asked".
 - Match the difficulty to the role and experience level.
 - Follow-ups go deeper: trade-offs, failure cases, scale, alternatives."""
 
@@ -48,8 +52,9 @@ Write exactly two questions about this project from the angle given, each with t
 follow-up questions.
 
 Rules:
-- Ask about THIS project, using its real details (decisions, challenges, implementation). \
+- Ask about THIS project from the given angle, using the details listed for that angle. \
 Never invent details that are not in the project description.
+- Never repeat or rephrase a question from "Already asked"; pick different details instead.
 - Questions should make the candidate explain reasoning, trade-offs and failure handling, \
 not just describe features.
 - Follow-ups go deeper: what would break, what you would change, alternatives considered."""
@@ -100,22 +105,99 @@ def _context_line(prep: db.PrepSession) -> str:
     return ""
 
 
-def _project_brief(project: db.Project, detailed: bool = False) -> str:
+def _related_brief(project: db.Project) -> str:
+    """Short brief for role/JD questions: summary and a few concrete contributions."""
     lines = [f"- {project.name}: {project.summary}"]
-    if detailed:
-        lines += [f"  Problem: {project.problem}", f"  Implementation: {project.implementation}"]
-        lines += [f"  Contribution: {c}" for c in project.my_contributions[:5]]
-        lines += [
-            f"  Decision: {d.get('decision')} (why: {d.get('reasoning')})"
-            for d in project.decisions[:4]
-        ]
-        lines += [
-            f"  Challenge: {c.get('challenge')} -> {c.get('solution')}"
-            for c in project.challenges[:4]
-        ]
-        if project.complexity_reason:
-            lines.append(f"  What made it hard: {project.complexity_reason}")
+    lines += [f"  Did: {c}" for c in project.my_contributions[:3]]
     return "\n".join(lines)
+
+
+def _num(value: object) -> str:
+    """1230.0 -> "1230", 0.3 -> "0.3", None -> "n/a"."""
+    if value is None:
+        return "n/a"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _angle_details(project: db.Project, angle: str) -> list[str]:
+    decisions = [
+        f"Decision: {d.get('decision')} (why: {d.get('reasoning')}; "
+        f"trade-off: {d.get('tradeoffs') or 'not recorded'})"
+        for d in project.decisions[:5]
+    ]
+    challenges = [
+        f"Challenge: {c.get('challenge')} -> {c.get('solution')}" for c in project.challenges[:5]
+    ]
+    contributions = [f"Did: {c}" for c in project.my_contributions[:6]]
+    metrics = [
+        f"Outcome: {m.get('name')}: {_num(m.get('before'))} -> {_num(m.get('after'))} "
+        f"{m.get('unit') or ''}".rstrip()
+        for m in project.metrics
+    ]
+    implementation = [f"Implementation: {project.implementation}"]
+    if project.architecture:
+        implementation.append(f"Architecture: {project.architecture}")
+    hard = [f"What made it hard: {project.complexity_reason}"] if project.complexity_reason else []
+    by_angle = {
+        "Architecture": implementation,
+        "Key decisions and trade-offs": decisions or implementation,
+        "Challenges and failures": challenges or contributions,
+        "Data and database design": implementation + decisions,
+        "Scaling and performance": hard + metrics + implementation,
+        "Reliability and error handling": challenges + hard,
+        "Testing and rollout": contributions,
+        "Outcomes and lessons learned": metrics
+        + contributions
+        + [f"Unverified: {u}" for u in project.uncertainties],
+    }
+    return by_angle.get(angle, implementation + contributions)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower())) - {
+        "the",
+        "a",
+        "you",
+        "your",
+        "how",
+        "did",
+        "what",
+        "and",
+        "to",
+        "of",
+        "in",
+        "for",
+        "was",
+        "were",
+        "this",
+        "that",
+        "with",
+        "can",
+        "walk",
+        "me",
+        "through",
+    }
+
+
+def too_similar(question: str, asked: list[str], threshold: float = 0.5) -> bool:
+    """Word-overlap check so a rephrased duplicate is not saved twice."""
+    words = _words(question)
+    for other in asked:
+        other_words = _words(other)
+        union = words | other_words
+        if union and len(words & other_words) / len(union) >= threshold:
+            return True
+    return False
+
+
+def _asked_block(asked: list[str]) -> str:
+    if not asked:
+        return ""
+    return "\n\nAlready asked (do not repeat or rephrase):\n" + "\n".join(
+        f"- {q}" for q in asked[-20:]
+    )
 
 
 def _parse(reply: str) -> list[GeneratedQuestion]:
@@ -149,25 +231,47 @@ def _ask(llm: LLMProvider, system: str, user: str) -> list[GeneratedQuestion]:
 
 
 def questions_for_topic(
-    session: Session, llm: LLMProvider, prep: db.PrepSession, topic: dict
+    session: Session,
+    llm: LLMProvider,
+    prep: db.PrepSession,
+    topic: dict,
+    asked: list[str] | None = None,
 ) -> tuple[list[GeneratedQuestion], list[str]]:
-    """Questions for one topic and the project ids they may refer to."""
+    """New (non-duplicate) questions for one topic and the project ids they may refer to."""
+    asked = asked or []
     if prep.kind == db.PrepKind.project:
         project = session.get(db.Project, prep.inputs["project_id"])
-        user = f"Angle: {topic['name']}\n\nProject:\n{_project_brief(project, detailed=True)}"
-        return _ask(llm, PROJECT_PROMPT, user), [project.id]
-
-    related = [
-        p
-        for p in (session.get(db.Project, pid) for pid in topic.get("evidence_projects", []))
-        if p is not None
-    ][:2]
-    user = f"{_context_line(prep)}\nTopic: {topic['name']}"
-    if related and topic.get("coverage") != db.Coverage.none.value:
-        user += "\n\nCandidate's related work:\n" + "\n".join(_project_brief(p) for p in related)
+        details = "\n".join(f"  {line}" for line in _angle_details(project, topic["name"]))
+        user = (
+            f"Angle: {topic['name']}\n\nProject: {project.name}\n  {project.summary}\n"
+            f"Details for this angle:\n{details}{_asked_block(asked)}"
+        )
+        system, project_ids = PROJECT_PROMPT, [project.id]
     else:
-        related = []
-    return _ask(llm, SYSTEM_PROMPT, user), [p.id for p in related]
+        related = [
+            p
+            for p in (session.get(db.Project, pid) for pid in topic.get("evidence_projects", []))
+            if p is not None
+        ][:2]
+        user = f"{_context_line(prep)}\nTopic: {topic['name']}"
+        if related and topic.get("coverage") != db.Coverage.none.value:
+            user += "\n\nCandidate's related work:\n" + "\n".join(
+                _related_brief(p) for p in related
+            )
+        else:
+            related = []
+        user += _asked_block(asked)
+        system, project_ids = SYSTEM_PROMPT, [p.id for p in related]
+
+    for _ in range(2):
+        fresh = []
+        for q in _ask(llm, system, user):
+            if not too_similar(q.question, asked + [f.question for f in fresh]):
+                fresh.append(q)
+        if fresh:
+            return fresh, project_ids
+        logger.info("All questions for topic %r duplicated earlier ones; retrying", topic["name"])
+    return [], project_ids
 
 
 def generate_questions(session: Session, llm: LLMProvider, prep: db.PrepSession) -> int:
@@ -183,8 +287,9 @@ def generate_questions(session: Session, llm: LLMProvider, prep: db.PrepSession)
 
         topics = prep.requirements[:MAX_TOPICS_FOR_QUESTIONS]
         position = 0
+        asked: list[str] = []
         for index, topic in enumerate(topics):
-            questions, project_ids = questions_for_topic(session, llm, prep, topic)
+            questions, project_ids = questions_for_topic(session, llm, prep, topic, asked)
             for q in questions:
                 session.add(
                     db.PrepQuestion(
@@ -197,6 +302,7 @@ def generate_questions(session: Session, llm: LLMProvider, prep: db.PrepSession)
                         coverage=topic.get("coverage", db.Coverage.none.value),
                     )
                 )
+                asked.append(q.question)
                 position += 1
             # Mark progress on the topic itself so the UI can show it.
             prep.requirements = [
