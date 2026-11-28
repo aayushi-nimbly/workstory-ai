@@ -82,6 +82,12 @@ flowchart LR
    replies in a JSON schema. The backend then **verifies** the reply: citations to unknown
    evidence are dropped, a claim of support without valid citations becomes *"not enough
    evidence"*, and a plain "No" can never count as experience.
+5. **Portfolio questions take a different route.** Search only surfaces the few chunks most
+   similar to a question, which cannot answer *"What is my most complex project other than X?"*
+   or *"Which of my projects used AI?"*. These are detected and handled with the whole portfolio:
+   code first filters the projects (exclusions, complexity, topic tags), then list questions are
+   answered directly from the data, and judgement questions go to the model with one compact line
+   per project. Complexity is scored by the difficulty of the problem solved, not by PR count.
 
 ---
 
@@ -111,7 +117,11 @@ every search mode and the full assistant. Relevance is judged at project level.
 | Keyword only | 0.89 | 0.73 | 0.72 |
 | **Hybrid (RRF)** | **0.93** | **0.75** | **0.86** |
 
-Full assistant: 39/44 answerable questions passed, **8/8 unanswerable questions correctly refused**.
+| Full assistant | Passed |
+|---|---|
+| Specific questions (search route) | 39 / 44 |
+| Whole-portfolio questions ("most complex", "other than X", "which projects…") | **8 / 8** |
+| Questions with **no** answer in the data (must refuse) | **8 / 8** |
 
 **What the numbers show**
 
@@ -120,6 +130,8 @@ Full assistant: 39/44 answerable questions passed, **8/8 unanswerable questions 
   retrieval grows with dataset size.
 - The evaluation drove real fixes: removing generic question words ("features", "built") from
   keyword search, and treating "No." as no evidence, moved refusals from 7/8 to 8/8.
+- Asking *"most complex project other than X"* initially failed: search kept returning X. Routing
+  whole-portfolio questions separately fixed all 8 such questions.
 - Remaining misses are vocabulary gaps (e.g. "infrastructure as code" vs "Terraform"), the next
   target for improvement.
 
