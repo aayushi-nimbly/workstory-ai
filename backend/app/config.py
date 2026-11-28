@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 120.0
     # Context window for chat requests; the portfolio listing needs more than Ollama's default.
     llm_context_tokens: int = 8192
+    # Cap on generated tokens, so a model stuck repeating itself fails fast instead of hanging.
+    llm_max_output_tokens: int = 1024
 
 
 @lru_cache

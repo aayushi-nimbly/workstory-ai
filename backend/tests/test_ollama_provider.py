@@ -16,6 +16,7 @@ def make_provider(handler, dims=3) -> OllamaProvider:
         document_prefix="doc: ",
         query_prefix="query: ",
         context_tokens=8192,
+        max_output_tokens=512,
         transport=httpx.MockTransport(handler),
     )
 
@@ -69,6 +70,7 @@ def test_chat_sends_schema_and_returns_content():
     assert sent["stream"] is False
     assert sent["options"]["temperature"] == 0.0
     assert sent["options"]["num_ctx"] == 8192
+    assert sent["options"]["num_predict"] == 512
     assert sent["messages"] == [{"role": "user", "content": "hi"}]
 
 

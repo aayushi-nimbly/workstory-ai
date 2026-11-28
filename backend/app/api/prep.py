@@ -11,6 +11,7 @@ from app.db import models as db
 from app.db.session import SessionFactory, get_db, get_session_factory
 from app.llm import LLMProvider, LLMUnavailableError, get_llm
 from app.services import prep as service
+from app.services.prep_answers import AnswerGenerationError, answer_question
 from app.services.prep_questions import run_generation, topic_progress
 from app.services.prep_topics import analyse_session
 
@@ -195,3 +196,74 @@ def generate_prep_questions(
 
     background.add_task(task)
     return _session_out(service.get_session(session, session_id))
+
+
+# ---------- Answers ----------
+
+
+class AnswerCitationOut(BaseModel):
+    number: int
+    chunk_id: str
+    project_id: str | None
+    project_name: str | None
+    title: str
+
+
+class PrepAnswerOut(BaseModel):
+    question_id: int
+    label: db.AnswerLabel
+    answer: str
+    explanation: str | None
+    citations: list[AnswerCitationOut]
+    concepts_to_study: list[str]
+    model: str | None
+    created_at: datetime
+
+
+def _answer_out(answer: db.PrepAnswer) -> PrepAnswerOut:
+    return PrepAnswerOut(
+        question_id=answer.question_id,
+        label=answer.label,
+        answer=answer.answer,
+        explanation=answer.explanation,
+        citations=[AnswerCitationOut(**c) for c in answer.citations],
+        concepts_to_study=answer.concepts_to_study,
+        model=answer.model,
+        created_at=answer.inserted_at,
+    )
+
+
+def _question_or_404(session: Session, question_id: int) -> db.PrepQuestion:
+    question = session.get(db.PrepQuestion, question_id)
+    if question is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Question not found")
+    return question
+
+
+@router.get("/questions/{question_id}/answer", response_model=PrepAnswerOut)
+def get_prep_answer(question_id: int, session: SessionDep) -> PrepAnswerOut:
+    """The saved answer, if "View Answer" was used before."""
+    question = _question_or_404(session, question_id)
+    if question.answer is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No answer generated yet")
+    return _answer_out(question.answer)
+
+
+@router.post("/questions/{question_id}/answer", response_model=PrepAnswerOut)
+def view_prep_answer(
+    question_id: int,
+    session: SessionDep,
+    llm: Annotated[LLMProvider, Depends(get_llm)],
+    regenerate: bool = False,
+) -> PrepAnswerOut:
+    """Return the saved answer, or generate one from your evidence (first click)."""
+    question = _question_or_404(session, question_id)
+    try:
+        answer = answer_question(session, llm, question, regenerate=regenerate)
+    except LLMUnavailableError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, f"The local model is unavailable ({exc})"
+        ) from exc
+    except AnswerGenerationError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return _answer_out(answer)

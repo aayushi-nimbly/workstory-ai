@@ -28,4 +28,5 @@ def get_llm() -> LLMProvider:
         query_prefix=s.embed_query_prefix,
         timeout=s.llm_timeout_seconds,
         context_tokens=s.llm_context_tokens,
+        max_output_tokens=s.llm_max_output_tokens,
     )
