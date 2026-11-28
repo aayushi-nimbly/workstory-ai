@@ -3,14 +3,15 @@
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db import models as db
-from app.db.session import get_db
+from app.db.session import SessionFactory, get_db, get_session_factory
 from app.llm import LLMProvider, LLMUnavailableError, get_llm
 from app.services import prep as service
+from app.services.prep_questions import run_generation, topic_progress
 from app.services.prep_topics import analyse_session
 
 router = APIRouter(prefix="/prep", tags=["interview prep"])
@@ -57,11 +58,16 @@ class PrepSessionOut(BaseModel):
     inputs: dict[str, Any]
     requirements: list[dict[str, Any]]
     created_at: datetime
+    topics_done: int
+    topics_total: int
     questions: list[PrepQuestionOut]
 
 
 def _session_out(prep: db.PrepSession) -> PrepSessionOut:
+    done, total = topic_progress(prep)
     return PrepSessionOut(
+        topics_done=done,
+        topics_total=total,
         id=prep.id,
         kind=prep.kind,
         title=prep.title,
@@ -152,4 +158,40 @@ def analyse_prep_session(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return _session_out(service.get_session(session, session_id))
+
+
+@router.post(
+    "/sessions/{session_id}/generate",
+    response_model=PrepSessionOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"description": "Questions are already being generated"}},
+)
+def generate_prep_questions(
+    session_id: int,
+    background: BackgroundTasks,
+    session: SessionDep,
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
+    llm: Annotated[LLMProvider, Depends(get_llm)],
+) -> PrepSessionOut:
+    """Generate (or regenerate) the session's questions in the background.
+
+    Poll `GET /prep/sessions/{id}`: `status` moves to "ready" (or "failed"), and
+    `topics_done` / `topics_total` show progress.
+    """
+    prep = service.get_session(session, session_id)
+    if prep is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Prep session not found")
+    if prep.status == db.PrepStatus.generating:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Questions are already being generated")
+
+    prep.status = db.PrepStatus.generating.value
+    prep.error = None
+    session.commit()
+
+    def task() -> None:
+        with session_factory() as bg_session:
+            run_generation(bg_session, llm, session_id)
+
+    background.add_task(task)
     return _session_out(service.get_session(session, session_id))
