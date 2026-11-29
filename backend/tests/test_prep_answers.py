@@ -241,3 +241,21 @@ def test_evidence_overlap_measures_shared_words(indexed):
     assert (
         evidence_overlap("Unrelated words about kubernetes clusters and helm charts.", cited) < 0.35
     )
+
+
+def test_no_coverage_topics_skip_evidence_entirely(indexed):
+    q = make_question(indexed, topic="Rust", coverage="none")
+    llm = by_prompt(
+        reply("I used TypeScript, which is related [E1].", support="partial"),
+        reply("I would explain ownership and borrowing.", support="none", cited=()),
+    )
+    answer = answer_question(indexed, llm, q)
+    assert answer.label == "knowledge_based"
+    assert len(llm.chat_calls) == 1  # only the knowledge prompt was used
+    assert "no recorded experience" in llm.chat_calls[0]["messages"][0].content
+
+
+def test_deep_dive_citing_its_project_is_experience_even_if_partial(indexed):
+    q = make_question(indexed, kind="project", topic="Challenges", coverage="partial")
+    llm = FakeLLM(reply=reply("I capped retries [E1].", support="partial"))
+    assert answer_question(indexed, llm, q).label == "experience_backed"

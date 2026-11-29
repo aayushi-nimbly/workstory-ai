@@ -245,9 +245,13 @@ def _knowledge_draft(llm: LLMProvider, question: db.PrepQuestion) -> _Draft:
 def decide_label(draft: _Draft, question: db.PrepQuestion, is_deep_dive: bool) -> db.AnswerLabel:
     if not draft.citations or draft.support == Support.none:
         return db.AnswerLabel.knowledge_based
-    if draft.support == Support.direct and (
-        is_deep_dive or question.coverage == db.Coverage.strong.value
-    ):
+    if is_deep_dive:
+        # A deep-dive is about the chosen project; an answer built from its own record is
+        # the engineer's experience.
+        project_id = question.session.inputs.get("project_id")
+        if any(c.hit.chunk.project_id == project_id for c in draft.citations):
+            return db.AnswerLabel.experience_backed
+    if draft.support == Support.direct and question.coverage == db.Coverage.strong.value:
         return db.AnswerLabel.experience_backed
     return db.AnswerLabel.partially_backed
 
@@ -264,7 +268,11 @@ def answer_question(
         return question.answer
 
     is_deep_dive = question.session.kind == db.PrepKind.project
-    hits = gather_evidence(session, llm, question)
+    no_coverage = question.coverage == db.Coverage.none.value and not is_deep_dive
+    # Coverage was measured from skills, categories and evidence when topics were analysed.
+    # A topic with none gets a conceptual answer: loosely related search hits ("TypeScript"
+    # for a Rust question) must not turn into implied experience.
+    hits = [] if no_coverage else gather_evidence(session, llm, question)
     draft = _evidence_draft(llm, question, hits) if hits else None
     uncited = draft is not None and not draft.citations and draft.support != Support.none
     if (
