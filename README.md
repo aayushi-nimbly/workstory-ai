@@ -175,6 +175,23 @@ every search mode and the full assistant. Relevance is judged at project level.
 
 Full report: [`eval/results-sample.md`](eval/results-sample.md).
 
+### Interview prep answers
+
+`workstory-eval-prep` answers labelled interview questions and checks each label. The key
+safety number is **false experience claims**: questions about technologies the engineer never
+used (Kubernetes, Rust, Spark…) that were answered as experience-backed or partially backed.
+
+| Dataset | Correct label | False experience claims | Median time |
+|---|---|---|---|
+| Sample ([`eval/prep-results-sample.md`](eval/prep-results-sample.md)) | 13 / 13 | **0 / 6** | 21 s |
+| Private real-world | 18 / 18 | **0 / 8** | 20–30 s |
+
+The first run on real data scored **4 / 8 false experience claims**: for a Rust question, search
+still returned *something* (TypeScript work), the model cited it as "related", and the answer was
+labelled partially backed. Answers for topics whose measured coverage is *none* now skip evidence
+entirely, which brought false claims to zero without losing any correct experience-backed
+answers.
+
 ---
 
 ## Design decisions
