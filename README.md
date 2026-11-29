@@ -21,7 +21,7 @@ PostgreSQL + pgvector for search, and local models through Ollama for embeddings
 | **Experience library** | Projects grouped from many PRs, with contributions, decisions, trade-offs, challenges and measured outcomes. Filter by skill, category, complexity — or **hands-on only**. |
 | **Experience assistant** | Ask questions in plain English. Answers cite numbered evidence, are labelled *backed / partly backed / not enough evidence*, and never claim experience that isn't in the data. |
 | **Honest by design** | Every skill records *how* it was used: implemented, collaborated, modified, used, **discussed**, mentioned. "Have I used Kafka?" → *only discussed, not used*. Low-confidence projects are flagged as unverified. |
-| **Interview prep** *(in progress)* | Role-, JD- and project-based interview questions with answers grounded in your own work. |
+| **Interview prep** | Paste a job description, pick a role, or choose one of your projects: get your coverage of each requirement, likely interview questions with follow-ups, and on-demand answers labelled *experience-backed*, *partially backed* or *knowledge-based*. |
 
 <table>
 <tr>
@@ -91,6 +91,44 @@ flowchart LR
 
 ---
 
+## Interview prep
+
+![Interview prep for a job description](docs/screenshots/prep-jd.png)
+
+One engine, three inputs:
+
+| Input | Topics come from |
+|---|---|
+| **Role** ("Backend Python Developer, 3-4 years") | The model lists the areas an interviewer would cover |
+| **Job description** | The model extracts only what the JD states, split into required and nice-to-have |
+| **Project deep-dive** | Fixed interview angles: architecture, decisions, failures, data, scaling, reliability, rollout, outcomes |
+
+**Coverage is decided by code, not by the model.** For each topic, in order: a known skill
+(by how directly it was used), a mapped interview term (*distributed systems → System Design and
+Reliability projects*, *message queues → Pub/Sub, Cloud Tasks, DLQs*), an engineering category,
+a technology that must literally appear in the work, and finally semantic similarity with
+thresholds measured on real data.
+
+**Questions** are generated in the background, two per topic with follow-ups. Covered topics get
+a question about the engineer's own project; gaps get conceptual questions. Each angle of a
+deep-dive only sees its own details, and an "already asked" list plus a word-overlap check stop
+repeats.
+
+**Answers** are generated on demand and cached. The label comes from evidence, never from the
+model's opinion:
+
+- **Experience-backed**: answer cites the engineer's evidence and the topic is strongly covered
+  (or it is a deep-dive into their own project).
+- **Partially backed**: related evidence only.
+- **Knowledge-based**: the topic has no coverage. A conceptual answer is written instead, and it
+  is rejected if it claims personal experience ("I implemented…", "in my project…").
+
+Citations only count when they appear in the answer, or when the answer describes the
+engineer's work and shares enough wording with the cited evidence (threshold measured: correct
+answers ≈ 0.30 overlap, decorative citations ≈ 0.03).
+
+---
+
 ## Evaluation
 
 RAG quality is measured, not eyeballed. `workstory-eval` runs a labelled question set through
@@ -149,6 +187,7 @@ Full report: [`eval/results-sample.md`](eval/results-sample.md).
 | **Local models via Ollama** behind a provider interface | Free, private, offline. The `LLMProvider` interface lets a hosted model replace it without touching callers; tests use a deterministic fake. |
 | **Structured JSON as the contract** between extraction and app | The app never depends on how data was extracted. Anyone can generate the file their own way, and it is validated before import. |
 | **Snapshot imports** keyed by stable IDs | Re-importing is idempotent; removed records disappear; skill and category IDs stay stable. |
+| **Labels and coverage decided by code** | The model writes; code decides whether something counts as experience, from measured evidence. A small model's opinion of its own grounding is not trusted. |
 | **Validate the model's output** instead of trusting the prompt | Small local models follow rules loosely; the backend enforces citations and support levels. |
 | **Involvement levels and confidence** in the schema | Prevents the most common failure of "AI résumé" tools: overstating experience. |
 
@@ -241,6 +280,6 @@ data/         Your private data — git-ignored
 - [x] Experience library (projects, skills, categories, filters)
 - [x] Hybrid RAG assistant with citations and grounding checks
 - [x] Retrieval and answer evaluation
-- [ ] Interview prep: role-, JD- and project-based questions with grounded answers
+- [x] Interview prep: role-, JD- and project-based questions with grounded, labelled answers
 - [ ] Query expansion for vocabulary gaps; category-aware retrieval
 - [ ] Full Docker setup for the whole stack

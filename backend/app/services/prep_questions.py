@@ -78,6 +78,13 @@ SCHEMA = {
     "required": ["questions"],
 }
 
+# "you used a StatefulSet ..." — framing that assumes the candidate did something.
+ASSUMED_EXPERIENCE = re.compile(
+    r"\byou\s+(used|implemented|built|designed|added|chose|wrote|migrated|deployed|set up|"
+    r"configured|introduced|created|developed)\b|\byour\s+(project|work|implementation)\b",
+    re.IGNORECASE,
+)
+
 _LEAK = re.compile(r"<[^>]*>|\bProject (Alpha|Beta|Gamma)\b", re.IGNORECASE)
 
 
@@ -263,9 +270,14 @@ def questions_for_topic(
         user += _asked_block(asked)
         system, project_ids = SYSTEM_PROMPT, [p.id for p in related]
 
+    gap = prep.kind != db.PrepKind.project and not project_ids
     for _ in range(2):
         fresh = []
         for q in _ask(llm, system, user):
+            if gap and ASSUMED_EXPERIENCE.search(q.question):
+                # A gap topic must not be framed as something the candidate already did.
+                logger.info("Dropped question assuming experience: %.100s", q.question)
+                continue
             if not too_similar(q.question, asked + [f.question for f in fresh]):
                 fresh.append(q)
         if fresh:

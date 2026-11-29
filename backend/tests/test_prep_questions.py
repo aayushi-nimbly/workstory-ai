@@ -223,3 +223,33 @@ def test_number_formatting():
     from app.services.prep_questions import _num
 
     assert (_num(1230.0), _num(0.3), _num(None), _num(5)) == ("1230", "0.3", "n/a", "5")
+
+
+def test_gap_topics_drop_questions_that_assume_experience(indexed):
+    topics = json.dumps({"topics": [{"name": "Kubernetes", "type": "technology", "why": "x"}]})
+    replies = iter(
+        [
+            json.dumps(
+                {
+                    "questions": [
+                        {
+                            "question": "In your cluster, you used a StatefulSet. Why?",
+                            "follow_ups": [],
+                            "about_candidate_work": True,
+                        },
+                        {
+                            "question": "How does a StatefulSet differ from a Deployment?",
+                            "follow_ups": [],
+                            "about_candidate_work": False,
+                        },
+                    ]
+                }
+            ),
+        ]
+    )
+    llm = scripted(topics, lambda messages: next(replies))
+    prep = create_session(indexed, PrepInputs(db.PrepKind.role, role="Backend Engineer"))
+    generate_questions(indexed, llm, prep)
+    assert [q.question for q in prep.questions] == [
+        "How does a StatefulSet differ from a Deployment?"
+    ]

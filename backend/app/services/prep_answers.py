@@ -78,8 +78,10 @@ _LEAK = re.compile(r"<[^>]*>|\bProject (Alpha|Beta|Gamma)\b", re.IGNORECASE)
 
 
 # Share of the answer's content words that must appear in the cited evidence for
-# citations without in-text markers to count.
-MIN_OVERLAP = 0.35
+# citations without in-text markers to count. Measured: a correct answer describing the
+# cited work scored 0.30 (it adds general explanation); a conceptual answer with
+# decorative citations 0.03; an unrelated answer 0.07.
+MIN_OVERLAP = 0.20
 _STOPWORDS = {
     "the",
     "a",

@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from sqlalchemy import Select, Text, cast, func, select
+from sqlalchemy import Select, Text, cast, func, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.orm import Session
 
@@ -112,6 +112,12 @@ def vector_search(
     limit: int,
 ) -> list[tuple[db.Chunk, float]]:
     query_vector = llm.embed([query], kind="query")[0]
+    # The HNSW index finds candidates first and applies WHERE filters afterwards, so filters
+    # (current model, project, category) can leave fewer rows than `limit`. Iterative scans
+    # (pgvector 0.8+) keep searching until enough rows pass the filters; strict_order keeps
+    # results in exact distance order (relaxed_order may return them slightly out of order).
+    session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+    session.execute(text("SET LOCAL hnsw.ef_search = 100"))
     distance = db.Chunk.embedding.cosine_distance(query_vector)
     stmt = (
         select(db.Chunk, (1 - distance).label("similarity"))

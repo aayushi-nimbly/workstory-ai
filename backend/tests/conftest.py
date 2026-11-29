@@ -126,6 +126,10 @@ def db_session(test_engine):
     """A session whose changes are rolled back after each test."""
     with test_engine.connect() as connection:
         transaction = connection.begin()
+        # Exact nearest-neighbour search in tests. The app uses the approximate HNSW index;
+        # the suite's many insert/rollback cycles leave dead index entries that occasionally
+        # hide a true neighbour, which would make ranking assertions flaky.
+        connection.execute(text("SET LOCAL enable_indexscan = off"))
         session = Session(bind=connection, join_transaction_mode="create_savepoint")
         yield session
         session.close()

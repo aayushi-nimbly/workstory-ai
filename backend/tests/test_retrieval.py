@@ -77,6 +77,8 @@ def test_hybrid_uses_reciprocal_rank_fusion(indexed, fake_llm):
     scores = [h.score for h in result.hits]
     assert scores == sorted(scores, reverse=True)
     # A chunk found by both methods beats one found by a single method at the same rank.
+    # Chunks found by both methods rise to the top. (Exact order is not asserted: the HNSW
+    # vector index is approximate, so ties can shift between runs.)
     both = [h for h in result.hits if h.vector_rank and h.keyword_rank]
     assert both and result.hits[0] in both
 
