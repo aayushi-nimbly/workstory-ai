@@ -72,15 +72,19 @@ def test_vector_search_ignores_other_models(indexed):
 def test_hybrid_uses_reciprocal_rank_fusion(indexed, fake_llm):
     result = search(indexed, fake_llm, "Kafka webhook queue", mode=SearchMode.hybrid, limit=20)
     for h in result.hits:
-        expected = sum(1 / (RRF_K + r) for r in (h.vector_rank, h.keyword_rank) if r)
+        expected = sum(1 / (RRF_K + r) for r in (h.vector_rank, h.keyword_rank, h.tag_rank) if r)
         assert h.score == pytest.approx(expected)
     scores = [h.score for h in result.hits]
     assert scores == sorted(scores, reverse=True)
     # A chunk found by both methods beats one found by a single method at the same rank.
     # Chunks found by both methods rise to the top. (Exact order is not asserted: the HNSW
     # vector index is approximate, so ties can shift between runs.)
-    both = [h for h in result.hits if h.vector_rank and h.keyword_rank]
-    assert both and result.hits[0] in both
+    several = [
+        h
+        for h in result.hits
+        if sum(bool(r) for r in (h.vector_rank, h.keyword_rank, h.tag_rank)) >= 2
+    ]
+    assert several and result.hits[0] in several
 
 
 def test_hybrid_falls_back_to_keyword_when_model_down(indexed):
@@ -156,3 +160,31 @@ def test_keyword_search_ignores_question_noise_words(indexed, fake_llm):
     assert only_noise.hits == []
     with_topic = search(indexed, fake_llm, "What backoff features have I built?", mode="keyword")
     assert with_topic.hits[0].chunk.project_id == "proj-webhook-delivery"
+
+
+# ---------- Tag matching ----------
+
+
+def test_vocabulary_term_adds_tagged_chunks(indexed, fake_llm):
+    # "distributed systems" maps to System Design / Reliability projects in the sample.
+    result = search(indexed, fake_llm, "Have I built distributed systems?", limit=20)
+    tagged = [h for h in result.hits if h.tag_rank]
+    assert tagged
+    assert all(
+        {"System Design", "Reliability & Observability"} & set(h.chunk.categories) for h in tagged
+    )
+
+
+def test_short_skill_names_need_exact_case(indexed):
+    from app.services.tags import resolve_tags
+
+    assert "PostgreSQL" in resolve_tags(indexed, "Have I used Postgres?").skills
+    assert resolve_tags(indexed, "How did the migration go?").skills == set()
+
+
+def test_tag_matching_ignores_discussed_skills(indexed):
+    from app.services.tags import resolve_tags, tagged_project_ids
+
+    tags = resolve_tags(indexed, "my Kafka work")
+    assert tags.skills == {"Kafka"}
+    assert tagged_project_ids(indexed, tags) == {}  # Kafka was only discussed

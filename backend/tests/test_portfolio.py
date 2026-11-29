@@ -218,3 +218,61 @@ def test_superlative_questions_still_use_the_model(indexed):
     llm = FakeLLM(reply=reply("Reliable webhook delivery with retries [P1]: hard.", ["P1"]))
     ask(indexed, llm, "Which is my most complex project?")
     assert len(llm.chat_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "question, broad",
+    [
+        ("What AI features have I built?", True),
+        ("What have I done with PostgreSQL?", True),
+        ("Tell me about my Terraform work", True),
+        ("Do I have experience with Docker?", True),
+        ("Have I implemented retry mechanisms?", False),
+        ("How did I avoid downtime?", False),
+    ],
+)
+def test_broad_questions_detected(question, broad):
+    from app.services.portfolio import is_broad_question
+
+    assert is_broad_question(question) is broad
+
+
+def test_broad_topic_question_lists_tagged_projects(indexed):
+    llm = FakeLLM(reply="should not be called")
+    result = ask(indexed, llm, "What AI features have I built?")
+    assert llm.chat_calls == []
+    assert result.mode == "portfolio"
+    assert [c.hit.chunk.project_id for c in result.citations] == ["proj-support-docs-assistant"]
+    assert result.answer.startswith("Your projects tagged AI & GenAI")
+
+
+def test_discussed_only_skill_is_not_listed(indexed):
+    # Kafka was only discussed: no project is "tagged" with it, so no list answer is made.
+    llm = FakeLLM(reply=reply("Kafka was only discussed [E1].", ["E1"], support="partial"))
+    result = ask(indexed, llm, "What have I built with Kafka?")
+    assert "Your projects tagged" not in result.answer
+
+
+def test_safety_net_lists_tagged_projects_when_search_finds_nothing(indexed):
+    llm = FakeLLM(reply=reply("There isn't enough evidence.", [], support="none"))
+    result = ask(indexed, llm, "Did I use Postgres somewhere?")
+    assert result.mode == "portfolio"
+    assert {c.hit.chunk.project_id for c in result.citations} == {
+        "proj-tracking-postgres-migration",
+        "proj-webhook-delivery",
+        "proj-shipment-search-performance",
+    }
+
+
+def test_safety_net_does_not_invent_experience(indexed):
+    llm = FakeLLM(reply=reply("There isn't enough evidence.", [], support="none"))
+    result = ask(indexed, llm, "Have I used Kubernetes?")
+    assert result.support == Support.none
+
+
+def test_safety_net_ignores_generic_category_words(indexed):
+    # "API" matches the API Development category, but GraphQL itself is unknown.
+    llm = FakeLLM(reply=reply("There isn't enough evidence.", [], support="none"))
+    result = ask(indexed, llm, "Have I built a GraphQL API?")
+    assert result.support == Support.none
+    assert result.citations == []

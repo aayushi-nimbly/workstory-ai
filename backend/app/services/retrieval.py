@@ -3,7 +3,9 @@
 Three modes:
 - vector:  semantic similarity of embeddings (pgvector, cosine distance);
 - keyword: PostgreSQL full-text search, matching ANY of the question's words;
-- hybrid:  both lists merged with Reciprocal Rank Fusion (RRF).
+- hybrid:  both lists merged with Reciprocal Rank Fusion (RRF), plus a third list of chunks
+           tagged with skills/categories the question refers to (metadata match), e.g.
+           "infrastructure as code" -> chunks of projects using Terraform.
 
 RRF only looks at positions, not raw scores, so the two very different score
 scales never need to be normalised: score = sum(1 / (RRF_K + rank)).
@@ -14,13 +16,14 @@ import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from sqlalchemy import Select, Text, cast, func, select, text
+from sqlalchemy import Select, Text, case, cast, func, or_, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.orm import Session
 
 from app.db import models as db
 from app.llm import LLMProvider, LLMUnavailableError
 from app.services.experience import _skill_lookup as skill_lookup
+from app.services.tags import Tags, resolve_tags
 
 RRF_K = 60
 
@@ -75,6 +78,7 @@ class SearchHit:
     vector_rank: int | None = None
     keyword_score: float | None = None  # ts_rank_cd
     keyword_rank: int | None = None
+    tag_rank: int | None = None  # rank in the skill/category tag match list
 
 
 @dataclass
@@ -129,6 +133,44 @@ def vector_search(
     return [(row[0], float(row[1])) for row in session.execute(_filtered(session, stmt, filters))]
 
 
+# Order in which a project's chunks are returned by tag matching: the most informative first.
+TAG_CHUNK_ORDER = [
+    "skills",
+    "overview",
+    "contributions",
+    "implementation",
+    "decision",
+    "challenge",
+    "outcomes",
+    "problem",
+    "pull_request",
+]
+
+
+def tag_search(session: Session, tags: Tags, filters: SearchFilters, limit: int) -> list[db.Chunk]:
+    """Chunks tagged with the skills/categories the question refers to."""
+    conditions = []
+    if tags.skills:
+        conditions.append(db.Chunk.skills.overlap(sorted(tags.skills)))
+    if tags.categories:
+        conditions.append(db.Chunk.categories.overlap(sorted(tags.categories)))
+    if not conditions:
+        return []
+    order = case({t: i for i, t in enumerate(TAG_CHUNK_ORDER)}, value=db.Chunk.chunk_type, else_=99)
+    stmt = select(db.Chunk).where(or_(*conditions)).order_by(order, db.Chunk.id).limit(limit * 3)
+    chunks = list(session.scalars(_filtered(session, stmt, filters)))
+    # Interleave projects so one large project does not fill the whole list.
+    by_project: dict[str | None, list[db.Chunk]] = {}
+    for chunk in chunks:
+        by_project.setdefault(chunk.project_id, []).append(chunk)
+    interleaved: list[db.Chunk] = []
+    while len(interleaved) < limit and any(by_project.values()):
+        for project_chunks in by_project.values():
+            if project_chunks and len(interleaved) < limit:
+                interleaved.append(project_chunks.pop(0))
+    return interleaved
+
+
 def keyword_search(
     session: Session, query: str, filters: SearchFilters, limit: int
 ) -> list[tuple[db.Chunk, float]]:
@@ -174,8 +216,14 @@ def search(
                 raise
             mode = SearchMode.keyword
             warning = f"Semantic search unavailable, used keyword search only ({exc})"
+    tags = resolve_tags(session, query) if mode == SearchMode.hybrid else Tags()
+    tagged: list[db.Chunk] = []
     if mode in (SearchMode.keyword, SearchMode.hybrid):
-        keyword = keyword_search(session, query, filters, CANDIDATES)
+        # Mapped names ("Terraform" for "infrastructure as code") join the keyword query.
+        expanded = " ".join([query, *tags.labels()]) if tags else query
+        keyword = keyword_search(session, expanded, filters, CANDIDATES)
+    if tags:
+        tagged = tag_search(session, tags, filters, CANDIDATES)
 
     hits: dict[str, SearchHit] = {}
 
@@ -188,6 +236,8 @@ def search(
     for rank, (chunk, score) in enumerate(keyword, start=1):
         h = hit(chunk)
         h.keyword_score, h.keyword_rank = score, rank
+    for rank, chunk in enumerate(tagged, start=1):
+        hit(chunk).tag_rank = rank
 
     for h in hits.values():
         if mode == SearchMode.vector:
@@ -195,7 +245,8 @@ def search(
         elif mode == SearchMode.keyword:
             h.score = h.keyword_score or 0.0
         else:
-            h.score = sum(1 / (RRF_K + r) for r in (h.vector_rank, h.keyword_rank) if r)
+            ranks = (h.vector_rank, h.keyword_rank, h.tag_rank)
+            h.score = sum(1 / (RRF_K + r) for r in ranks if r)
 
     ranked = sorted(hits.values(), key=lambda h: (-h.score, h.chunk.id))[:limit]
 

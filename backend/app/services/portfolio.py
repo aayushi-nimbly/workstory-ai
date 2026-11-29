@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.db import models as db
 from app.services.experience import COMPLEXITY_RANK, INVOLVEMENT_RANK, project_stats
 from app.services.retrieval import SearchHit
+from app.services.tags import Tags, resolve_tags, tagged_project_ids
 
 # Phrases that signal a question about the portfolio as a whole.
 _PORTFOLIO_PATTERNS = [
@@ -63,25 +64,13 @@ def _tokens(text: str) -> set[str]:
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words}
 
 
-def topic_filter(projects: list[db.Project], question: str) -> tuple[list[db.Project], list[str]]:
-    """Projects tagged with a category or skill the question names (e.g. "AI", "PostgreSQL")."""
-    asked = _tokens(question)
-    matched_labels: set[str] = set()
-    kept = []
-    for p in projects:
-        labels = []
-        for link in p.category_links:
-            words = _tokens(link.category.name) - _GENERIC_CATEGORY_WORDS
-            if words & asked:
-                labels.append(link.category.name)
-        for link in p.skill_links:
-            names = [link.skill.name, *link.skill.aliases]
-            if any(_tokens(n) and _tokens(n) <= asked for n in names):
-                labels.append(link.skill.name)
-        if labels:
-            kept.append(p)
-            matched_labels.update(labels)
-    return kept, sorted(matched_labels)
+def topic_filter(
+    projects: list[db.Project], matches: dict[str, list[str]]
+) -> tuple[list[db.Project], list[str]]:
+    """Projects tagged with a skill or category the question refers to (see `tags.py`)."""
+    kept = [p for p in projects if p.id in matches]
+    labels = sorted({label for p in kept for label in matches[p.id]})
+    return kept, labels
 
 
 MIN_COMPLEX_PROJECTS = 3
@@ -109,7 +98,9 @@ class Selection:
     excluded: list[str] = field(default_factory=list)
 
 
-def select_projects(projects: list[db.Project], question: str) -> Selection:
+def select_projects(
+    projects: list[db.Project], question: str, matches: dict[str, list[str]] | None = None
+) -> Selection:
     """Narrow the list with simple logic so the model only has to explain, not filter."""
     notes = []
     removed: list[str] = []
@@ -122,7 +113,7 @@ def select_projects(projects: list[db.Project], question: str) -> Selection:
         if removed:
             notes.append(f"Excluded as requested: {', '.join(removed)}.")
         projects = kept
-    topical, labels = topic_filter(projects, question)
+    topical, labels = topic_filter(projects, matches or {})
     if topical:
         notes.append(f"Showing projects tagged with: {', '.join(labels)}.")
         projects = topical
@@ -152,6 +143,20 @@ _SUPERLATIVE = re.compile(
 )
 
 
+_BROAD = re.compile(
+    r"\bwhat\b.*\b(have\s+i|i've|did\s+i)\b.*\b(built|done|worked\s+on|made|created|shipped|"
+    r"delivered|implemented|developed)\b"
+    r"|\b(my|all\s+my)\s+[\w/&+. -]{1,40}?\s+(work|experience|projects?)\b"
+    r"|\bexperience\s+(with|in)\b",
+    re.IGNORECASE,
+)
+
+
+def is_broad_question(question: str) -> bool:
+    """A question about a whole area ("What AI features have I built?", "my Terraform work")."""
+    return bool(_BROAD.search(question))
+
+
 def is_list_question(question: str) -> bool:
     """Asks for a set of projects ("which", "all", "list"), not a judgement ("most ...")."""
     return bool(_LIST_QUESTION.search(question)) and not _SUPERLATIVE.search(question)
@@ -174,7 +179,9 @@ def build_portfolio(session: Session, question: str = "") -> tuple[list[SearchHi
     return context.hits, context.listing
 
 
-def portfolio_context(session: Session, question: str = "") -> PortfolioContext:
+def portfolio_context(
+    session: Session, question: str = "", tags: Tags | None = None
+) -> PortfolioContext:
     """One labelled line per project ([P1], [P2], ...), most complex first."""
     projects = list(
         session.scalars(
@@ -185,7 +192,10 @@ def portfolio_context(session: Session, question: str = "") -> PortfolioContext:
         )
     )
     projects.sort(key=lambda p: (COMPLEXITY_RANK.get(p.complexity, 9), p.name))
-    selection = select_projects(projects, question)
+    if tags is None and question:
+        tags = resolve_tags(session, question)
+    matches = tagged_project_ids(session, tags) if tags else {}
+    selection = select_projects(projects, question, matches)
     projects, note = selection.projects, selection.note
     why: dict[str, str] = {}
     stats = project_stats(session, projects)

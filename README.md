@@ -76,8 +76,10 @@ flowchart LR
    skills) plus one per PR. Each chunk repeats its project name, so it stands alone when retrieved.
 2. **Embeddings are incremental.** Chunks store a content hash; re-importing only re-embeds what
    changed. If the model is down, the import still succeeds and embedding resumes later.
-3. **Hybrid retrieval.** pgvector cosine search (HNSW index) and PostgreSQL full-text search run
-   side by side and are merged with **Reciprocal Rank Fusion** — no score normalisation needed.
+3. **Hybrid retrieval.** pgvector cosine search (HNSW index), PostgreSQL full-text search and a
+   tag match (chunks tagged with the skills or categories the question refers to, including
+   mapped interview terms like *infrastructure as code → Terraform*) are merged with
+   **Reciprocal Rank Fusion**, so no score normalisation is needed.
 4. **Grounded answers.** The model sees labelled evidence (`E1…E8`), must cite every claim, and
    replies in a JSON schema. The backend then **verifies** the reply: citations to unknown
    evidence are dropped, a claim of support without valid citations becomes *"not enough
@@ -147,17 +149,18 @@ every search mode and the full assistant. Relevance is judged at project level.
 | Questions with an answer in the data | 15 / 16 |
 | Questions with **no** answer in the data (must refuse) | **4 / 4** |
 
-**Private real-world dataset** (~870 PRs → 44 projects, 1,324 chunks · 44 + 8 questions):
+**Private real-world dataset** (~870 PRs → 44 projects, 1,324 chunks · 60 questions):
 
 | Search mode | Hit@5 | Recall@5 | MRR |
 |---|---|---|---|
 | Vector only | 0.91 | 0.71 | 0.78 |
-| Keyword only | 0.89 | 0.73 | 0.72 |
-| **Hybrid (RRF)** | **0.93** | **0.75** | **0.86** |
+| Keyword only | 0.89 | 0.73 | 0.74 |
+| Hybrid (vector + keyword) | 0.93 | 0.75 | 0.86 |
+| **Hybrid + tag match** | **0.98** | **0.80** | **0.90** |
 
 | Full assistant | Passed |
 |---|---|
-| Specific questions (search route) | 39 / 44 |
+| Specific questions (search route) | 42 / 44 |
 | Whole-portfolio questions ("most complex", "other than X", "which projects…") | **8 / 8** |
 | Questions with **no** answer in the data (must refuse) | **8 / 8** |
 
@@ -170,8 +173,12 @@ every search mode and the full assistant. Relevance is judged at project level.
   keyword search, and treating "No." as no evidence, moved refusals from 7/8 to 8/8.
 - Asking *"most complex project other than X"* initially failed: search kept returning X. Routing
   whole-portfolio questions separately fixed all 8 such questions.
-- Remaining misses are vocabulary gaps (e.g. "infrastructure as code" vs "Terraform"), the next
-  target for improvement.
+- Vocabulary gaps ("infrastructure as code" when the data says "Terraform", "Go", "AI features")
+  were fixed by a third ranked list: chunks tagged with the skills or categories a question
+  refers to, through a small interview vocabulary. Hit@5 rose from 0.93 to 0.98.
+- That change first introduced a false claim: "Have I built a GraphQL API?" listed 19 projects,
+  because the safety net matched the generic word "API" to the API Development category. The
+  safety net now acts only on named skills and vocabulary terms, and refusals are back to 8 / 8.
 
 Full report: [`eval/results-sample.md`](eval/results-sample.md).
 
@@ -298,5 +305,6 @@ data/         Your private data — git-ignored
 - [x] Hybrid RAG assistant with citations and grounding checks
 - [x] Retrieval and answer evaluation
 - [x] Interview prep: role-, JD- and project-based questions with grounded, labelled answers
-- [ ] Query expansion for vocabulary gaps; category-aware retrieval
+- [x] Vocabulary mapping and tag-aware retrieval for vocabulary gaps
+- [ ] Follow-up questions in the assistant
 - [ ] Full Docker setup for the whole stack

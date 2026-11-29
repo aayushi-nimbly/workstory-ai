@@ -19,12 +19,14 @@ from sqlalchemy.orm import Session
 
 from app.llm import ChatMessage, LLMProvider
 from app.services.portfolio import (
+    is_broad_question,
     is_list_question,
     is_portfolio_question,
     list_answer,
     portfolio_context,
 )
 from app.services.retrieval import SearchFilters, SearchHit, SearchMode, search
+from app.services.tags import resolve_tags
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +231,10 @@ def ask(
     filtered = filters is not None and any(
         (filters.project_ids, filters.categories, filters.skills, filters.chunk_types)
     )
-    if not filtered and is_portfolio_question(question):
+    broad_topic = (
+        not filtered and is_broad_question(question) and bool(resolve_tags(session, question))
+    )
+    if not filtered and (is_portfolio_question(question) or broad_topic):
         context = portfolio_context(session, question)
         projects = context.hits
         if projects:
@@ -246,7 +251,7 @@ def ask(
                     mode="portfolio",
                 )
 
-            if is_list_question(question):
+            if is_list_question(question) or (broad_topic and context.selection.topic_labels):
                 # The code already selected the exact set; listing it needs no model.
                 citations = [Citation(number=i, hit=h) for i, h in enumerate(projects, start=1)]
                 return portfolio_answer(list_answer(context), Support.direct, citations, None)
@@ -288,4 +293,24 @@ def ask(
         return done(
             INSUFFICIENT, Support.none, [], "The model did not return a valid answer. Try again."
         )
-    return done(*_ground(data, hits))
+    answer = done(*_ground(data, hits))
+    if answer.support == Support.none and not filtered:
+        # Safety net: search found nothing usable, but the question names one of the
+        # engineer's skills or categories, so list the projects tagged with it.
+        # Only specific matches (a named skill, a vocabulary term) count here: a generic word
+        # like "API" in "Have I built a GraphQL API?" must not list every API project.
+        specific = resolve_tags(session, question).specific()
+        context = portfolio_context(session, question, specific) if specific else None
+        if context and context.selection.topic_labels and context.hits:
+            citations = [Citation(number=i, hit=h) for i, h in enumerate(context.hits, start=1)]
+            return Answer(
+                question=question,
+                answer=list_answer(context),
+                support=Support.direct,
+                limitations=None,
+                citations=citations,
+                retrieved=context.hits,
+                took_ms=elapsed(),
+                mode="portfolio",
+            )
+    return answer
