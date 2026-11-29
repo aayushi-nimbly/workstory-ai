@@ -198,3 +198,46 @@ def test_uncited_experience_claim_is_rewritten(indexed):
     answer = answer_question(indexed, llm, q)
     assert answer.label == "knowledge_based"
     assert answer.answer == "I would add a read-through cache."
+
+
+def test_deep_dive_always_searches_the_chosen_project(indexed):
+    # No related projects on the question itself, but it belongs to a deep-dive session.
+    q = make_question(indexed, kind="project", topic="Challenges and failures", related=[])
+    llm = FakeLLM(reply=reply("I used SKIP LOCKED [E1]."))
+    answer_question(indexed, llm, q)
+    evidence = llm.chat_calls[0]["messages"][1].content
+    first_block = evidence.split("[E2]")[0]
+    assert "Reliable webhook delivery with retries" in first_block
+
+
+def test_missing_markers_kept_when_answer_describes_cited_work(indexed):
+    q = make_question(indexed, related=["proj-webhook-delivery"])
+    # No [E1] in the text, but it describes the engineer's work using the evidence's own words.
+    llm = FakeLLM(
+        reply=reply(
+            "I implemented the retry worker with exponential backoff and jitter, and added the "
+            "dead-letter table and an internal endpoint to replay failed deliveries.",
+            cited=("E1", "E2", "E3"),
+        )
+    )
+    answer = answer_question(indexed, llm, q)
+    assert answer.label == "experience_backed"
+    assert answer.citations
+    assert answer.answer.endswith("]")
+
+
+def test_evidence_overlap_measures_shared_words(indexed):
+    from app.services.prep_answers import evidence_overlap
+    from app.services.retrieval import search
+    from tests.fakes import FakeLLM as Fake
+
+    hits = search(indexed, Fake(), "retry worker backoff", limit=3).hits
+
+    class C:
+        def __init__(self, hit):
+            self.hit = hit
+
+    cited = [C(h) for h in hits]
+    assert (
+        evidence_overlap("Unrelated words about kubernetes clusters and helm charts.", cited) < 0.35
+    )

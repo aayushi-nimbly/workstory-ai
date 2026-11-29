@@ -41,7 +41,6 @@ async function ProfileFooter() {
   );
 }
 
-const Soon = ({ stage }: { stage: number }) => <span className="soon">Stage {stage}</span>;
 
 export function Sidebar() {
   return (
@@ -73,7 +72,7 @@ export function Sidebar() {
 
       <nav>
         <div className="nav-group-label">Interview Prep</div>
-        <NavLink href="/prep" icon="◎" trailing={<Soon stage={3} />}>
+        <NavLink href="/prep" icon="◎">
           Interview prep
         </NavLink>
       </nav>

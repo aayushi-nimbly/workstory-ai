@@ -214,3 +214,93 @@ export async function askAssistant(question: string): Promise<AskResult> {
   }
   return { ok: true, data: (await response.json()) as AskResponse };
 }
+
+// ---------- Interview prep ----------
+
+export type PrepKind = "role" | "jd" | "project";
+export type PrepStatus = "draft" | "generating" | "ready" | "failed";
+export type Coverage = "strong" | "partial" | "none";
+export type AnswerLabel = "experience_backed" | "partially_backed" | "knowledge_based";
+
+export interface PrepSessionSummary {
+  id: number;
+  kind: PrepKind;
+  title: string;
+  status: PrepStatus;
+  question_count: number;
+  answered_count: number;
+  created_at: string;
+}
+
+export interface PrepRequirement {
+  name: string;
+  type: string;
+  importance: "required" | "nice_to_have";
+  coverage: Coverage;
+  reason: string;
+  evidence_projects: string[];
+}
+
+export interface PrepQuestion {
+  id: number;
+  position: number;
+  topic: string;
+  question: string;
+  follow_ups: string[];
+  related_project_ids: string[];
+  coverage: Coverage;
+  has_answer: boolean;
+}
+
+export interface PrepSession extends Omit<PrepSessionSummary, "question_count" | "answered_count"> {
+  error: string | null;
+  inputs: Record<string, unknown>;
+  requirements: PrepRequirement[];
+  topics_done: number;
+  topics_total: number;
+  questions: PrepQuestion[];
+}
+
+export interface PrepAnswer {
+  question_id: number;
+  label: AnswerLabel;
+  answer: string;
+  explanation: string | null;
+  citations: { number: number; chunk_id: string; project_id: string | null; project_name: string | null; title: string }[];
+  concepts_to_study: string[];
+}
+
+export const getPrepSessions = () => getOrThrow<PrepSessionSummary[]>("/prep/sessions");
+export const getPrepSession = (id: string) => get<PrepSession>(`/prep/sessions/${encodeURIComponent(id)}`);
+export const getPrepAnswer = (questionId: number) => get<PrepAnswer>(`/prep/questions/${questionId}/answer`);
+
+export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
+
+/** POST JSON to the API; returns a readable error instead of throwing. */
+export async function postJson<T>(path: string, body?: unknown): Promise<Result<T>> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, error: new ApiUnavailableError().message };
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const detail = typeof data?.detail === "string" ? data.detail : `Request failed (${response.status})`;
+    return { ok: false, error: detail };
+  }
+  return { ok: true, data: (await response.json()) as T };
+}
+
+export async function deleteRequest(path: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${API_URL}${path}`, { method: "DELETE" });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

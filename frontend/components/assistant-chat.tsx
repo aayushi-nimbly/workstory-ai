@@ -25,7 +25,7 @@ type Turn =
   | { id: number; question: string; status: "error"; error: string };
 
 /** Answer text with [n] markers turned into citation chips. */
-function AnswerText({ text, onCite }: { text: string; onCite: (n: number) => void }) {
+export function AnswerText({ text, onCite }: { text: string; onCite: (n: number) => void }) {
   const parts = text.split(/(\[\d+\])/g);
   return (
     <p className="answer-text">

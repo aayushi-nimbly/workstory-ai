@@ -37,7 +37,7 @@ Rules:
 its label, e.g. [E2]. Never invent projects, numbers, decisions or outcomes.
 2. If the question assumes something the evidence does not show, do not pretend it happened: \
 say what the evidence does show, then answer the rest conceptually ("I would ...").
-3. Be interview-ready: 4-8 sentences, concrete, explain the reasoning and trade-offs.
+3. Be interview-ready and concise: 3-5 sentences, concrete, with the reasoning and one trade-off.
 4. "explanation": 2-4 sentences explaining the underlying technical concept.
 5. "concepts_to_study": 3-5 short concepts worth revising for this question.
 6. "support": "direct" if the evidence directly shows the engineer did what is asked, \
@@ -51,7 +51,7 @@ what they WOULD do and why ("I would ...", "A good approach is ...").
 Rules:
 1. Never claim personal experience: no "I implemented", "I built", "in my project", "at my \
 company", "we used".
-2. Be interview-ready: 4-8 sentences, concrete, with trade-offs.
+2. Be interview-ready and concise: 3-5 sentences, concrete, with one trade-off.
 3. "explanation": 2-4 sentences explaining the underlying technical concept.
 4. "concepts_to_study": 3-5 short concepts worth revising for this question.
 Set "support" to "none" and "cited" to []."""
@@ -77,6 +77,66 @@ _EXPERIENCE_CLAIM = re.compile(
 _LEAK = re.compile(r"<[^>]*>|\bProject (Alpha|Beta|Gamma)\b", re.IGNORECASE)
 
 
+# Share of the answer's content words that must appear in the cited evidence for
+# citations without in-text markers to count.
+MIN_OVERLAP = 0.35
+_STOPWORDS = {
+    "the",
+    "a",
+    "an",
+    "and",
+    "or",
+    "to",
+    "of",
+    "in",
+    "on",
+    "for",
+    "with",
+    "was",
+    "were",
+    "is",
+    "are",
+    "be",
+    "by",
+    "it",
+    "this",
+    "that",
+    "as",
+    "at",
+    "from",
+    "i",
+    "my",
+    "we",
+    "our",
+    "which",
+    "so",
+    "but",
+    "not",
+    "had",
+    "have",
+    "has",
+    "would",
+    "could",
+    "also",
+    "then",
+    "than",
+    "into",
+}
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower()) if w not in _STOPWORDS}
+
+
+def evidence_overlap(answer: str, citations: list) -> float:
+    """Share of the answer's content words that appear in the cited evidence."""
+    words = _content_words(answer)
+    if not words:
+        return 0.0
+    evidence = set().union(*(_content_words(c.hit.chunk.content) for c in citations))
+    return len(words & evidence) / len(words)
+
+
 class AnswerGenerationError(RuntimeError):
     pass
 
@@ -96,8 +156,12 @@ def gather_evidence(
     """Evidence from the question's related projects first, then a general search."""
     query = f"{question.topic}: {question.question}"
     hits: list[SearchHit] = []
-    if question.related_project_ids:
-        filters = SearchFilters(project_ids=question.related_project_ids)
+    project_ids = list(question.related_project_ids)
+    if question.session.kind == db.PrepKind.project:
+        # In a deep-dive every question is about the chosen project.
+        project_ids = [question.session.inputs["project_id"]]
+    if project_ids:
+        filters = SearchFilters(project_ids=project_ids)
         hits += search(
             session, llm, query, mode=SearchMode.hybrid, filters=filters, limit=RELATED_LIMIT
         ).hits
@@ -141,8 +205,20 @@ def _evidence_draft(
     if data is None:
         return None
     text, support, citations, _ = _ground(data, hits)
-    # Only evidence actually cited in the text counts; a "cited" list alone proves nothing.
-    citations = [c for c in citations if f"[{c.number}]" in text]
+    inline = [c for c in citations if f"[{c.number}]" in text]
+    if inline:
+        citations = inline
+    elif (
+        citations
+        and _EXPERIENCE_CLAIM.search(text)
+        and evidence_overlap(text, citations) >= MIN_OVERLAP
+    ):
+        # The model described the engineer's work and listed matching evidence but forgot the
+        # in-text markers: keep the citations and add the markers at the end.
+        text = text.rstrip() + " " + "".join(f"[{c.number}]" for c in citations)
+    else:
+        # A "cited" list with a conceptual answer (or unrelated text) is decoration, not support.
+        citations = []
     return _Draft(
         text, str(data.get("explanation") or "").strip(), _concepts(data), support, citations
     )
