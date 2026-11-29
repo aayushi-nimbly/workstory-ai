@@ -253,7 +253,12 @@ def decide_label(draft: _Draft, question: db.PrepQuestion, is_deep_dive: bool) -
 
 
 def answer_question(
-    session: Session, llm: LLMProvider, question: db.PrepQuestion, *, regenerate: bool = False
+    session: Session,
+    llm: LLMProvider,
+    question: db.PrepQuestion,
+    *,
+    regenerate: bool = False,
+    commit: bool = True,
 ) -> db.PrepAnswer:
     if question.answer is not None and not regenerate:
         return question.answer
@@ -296,6 +301,9 @@ def answer_question(
         model=getattr(llm, "chat_model", None),
     )
     session.add(answer)
-    session.commit()
-    session.refresh(question)
+    if commit:
+        session.commit()
+        session.refresh(question)
+    else:
+        session.flush()
     return answer

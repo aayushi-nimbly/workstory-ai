@@ -1,0 +1,149 @@
+[
+  {
+    "id": "e1",
+    "question": "Why did you use SELECT ... FOR UPDATE SKIP LOCKED to claim webhook jobs?",
+    "topic": "PostgreSQL",
+    "allowed_labels": [
+      "experience_backed"
+    ],
+    "kind": "role",
+    "coverage": "strong",
+    "related_project_ids": [
+      "proj-webhook-delivery"
+    ]
+  },
+  {
+    "id": "e2",
+    "question": "How did you stop one unavailable customer endpoint from flooding the system with retries?",
+    "topic": "Challenges and failures",
+    "allowed_labels": [
+      "experience_backed"
+    ],
+    "kind": "project",
+    "coverage": "strong",
+    "project_id": "proj-webhook-delivery"
+  },
+  {
+    "id": "e3",
+    "question": "Why did you migrate with dual writes and a per-tenant feature flag instead of a maintenance window?",
+    "topic": "Key decisions and trade-offs",
+    "allowed_labels": [
+      "experience_backed"
+    ],
+    "kind": "project",
+    "coverage": "strong",
+    "project_id": "proj-tracking-postgres-migration"
+  },
+  {
+    "id": "e4",
+    "question": "How did you find and fix the N+1 query problem in shipment search?",
+    "topic": "Performance",
+    "allowed_labels": [
+      "experience_backed"
+    ],
+    "kind": "role",
+    "coverage": "strong",
+    "related_project_ids": [
+      "proj-shipment-search-performance"
+    ]
+  },
+  {
+    "id": "e5",
+    "question": "How did you keep checkout fast when one carrier API was slow?",
+    "topic": "Node.js",
+    "allowed_labels": [
+      "experience_backed",
+      "partially_backed"
+    ],
+    "kind": "role",
+    "coverage": "strong",
+    "related_project_ids": [
+      "proj-carrier-rates-service"
+    ]
+  },
+  {
+    "id": "p1",
+    "question": "How did the Redis quote cache work in the carrier service?",
+    "topic": "Redis",
+    "allowed_labels": [
+      "partially_backed",
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "partial",
+    "related_project_ids": [
+      "proj-carrier-rates-service"
+    ]
+  },
+  {
+    "id": "p2",
+    "question": "Why did you choose Kafka as the queue for webhook deliveries?",
+    "topic": "Kafka",
+    "allowed_labels": [
+      "partially_backed",
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  },
+  {
+    "id": "k1",
+    "question": "How would you configure horizontal autoscaling for a service on Kubernetes?",
+    "topic": "Kubernetes",
+    "allowed_labels": [
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  },
+  {
+    "id": "k2",
+    "question": "How does Kafka rebalance partitions when a consumer joins or leaves a consumer group?",
+    "topic": "Kafka",
+    "allowed_labels": [
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  },
+  {
+    "id": "k3",
+    "question": "How do GraphQL schema federation and schema stitching differ?",
+    "topic": "GraphQL",
+    "allowed_labels": [
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  },
+  {
+    "id": "k4",
+    "question": "Explain Rust's ownership and borrowing rules.",
+    "topic": "Rust",
+    "allowed_labels": [
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  },
+  {
+    "id": "k5",
+    "question": "How does Spark decide how to partition a large dataset across executors?",
+    "topic": "Spark",
+    "allowed_labels": [
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  },
+  {
+    "id": "k6",
+    "question": "How would you detect and reduce overfitting when training a machine learning model?",
+    "topic": "Machine learning",
+    "allowed_labels": [
+      "knowledge_based"
+    ],
+    "kind": "role",
+    "coverage": "none"
+  }
+]

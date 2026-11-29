@@ -29,6 +29,7 @@ workstory-export-schema = "app.experience.export_schema:main"
 workstory-import = "app.services.importer:main"
 workstory-embed = "app.services.embedding:main"
 workstory-eval = "app.evaluation:main"
+workstory-eval-prep = "app.evaluation_prep:main"
 
 [build-system]
 requires = ["hatchling"]
